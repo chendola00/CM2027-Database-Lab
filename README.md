@@ -45,7 +45,7 @@ Lab1/
 
 ```bash
 git clone <repository-url>
-cd Lab1
+cd CM2027-Database-Lab1
 ```
 
 ### 2. Create a virtual environment
