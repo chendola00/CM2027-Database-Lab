@@ -94,7 +94,7 @@ psql -U postgres -d healthcare_lab -f database/seed.sql
 ### 8. Run the application
 
 ```bash
-python -m streamlit run app.py
+python -m streamlit run Menu.py
 ```
 
 Open:
