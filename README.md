@@ -2,13 +2,6 @@
 
 Healthcare database application developed for CM2027 Databases and Data Models.
 
-## Technologies
-
-- PostgreSQL
-- Python
-- Streamlit
-- psycopg
-
 ## Project Structure
 
 ```text
