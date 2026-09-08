@@ -33,10 +33,7 @@ def get_all_observations():
     return observations
 
 
-def add_observation(
-    observation_text,
-    appointment_id
-):
+def add_observation(observation_text, appointment_id):
     conn = get_connection()
     cur = conn.cursor()
 
@@ -45,16 +42,21 @@ def add_observation(
             observation_text,
             appointment_id
         )
-        VALUES (%s, %s);
+        VALUES (%s, %s)
+        RETURNING observation_id;
     """, (
         observation_text,
-        appointment_id
+        appointment_id,
     ))
+
+    observation_id = cur.fetchone()[0]
 
     conn.commit()
 
     cur.close()
     conn.close()
+
+    return observation_id
 
 
 def update_observation(
