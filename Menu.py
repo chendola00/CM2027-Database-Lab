@@ -5,5 +5,5 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("Healthcare Database")
-st.write("CM2027 - Databases and Data Models - Lab 1")
+st.title("CM2027 Databases and Data Models - Lab 1")
+st.write("Members: Pei-Rong Chen, Shengling Ma")

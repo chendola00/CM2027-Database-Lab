@@ -10,9 +10,7 @@ from db.clinic import (
 
 st.title("Clinics")
 
-# -------------------------
 # Read
-# -------------------------
 clinics = get_all_clinics()
 
 if clinics:
@@ -24,9 +22,7 @@ if clinics:
         with st.expander(f"{clinic_id} - {clinic_name}"):
             st.write(f"**Address:** {address}")
 
-            # -------------------------
             # Update
-            # -------------------------
             st.markdown("### Edit Clinic")
 
             new_name = st.text_input(
@@ -54,9 +50,7 @@ if clinics:
                 st.success("Clinic updated.")
                 st.rerun()
 
-            # -------------------------
             # Delete
-            # -------------------------
             if st.button(
                 "Delete",
                 key=f"delete_{clinic_id}"
@@ -76,10 +70,7 @@ if clinics:
 else:
     st.info("No clinics found.")
 
-
-# -------------------------
 # Create
-# -------------------------
 st.divider()
 st.subheader("Add New Clinic")
 
