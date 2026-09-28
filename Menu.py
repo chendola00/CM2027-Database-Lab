@@ -6,4 +6,4 @@ st.set_page_config(
 )
 
 st.title("CM2027 Databases and Data Models - Lab 1")
-st.write("Members: Pei-Rong Chen, Shengling Ma")
+st.write("Author: Pei-Rong Chen")
