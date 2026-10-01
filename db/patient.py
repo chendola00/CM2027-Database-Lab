@@ -1,31 +1,50 @@
-from db.connection import get_connection
+from db.neo4j_connection import get_neo4j_driver
 
 
 def get_all_patients():
-    conn = get_connection()
-    cur = conn.cursor()
+    driver = get_neo4j_driver()
 
-    cur.execute("""
-        SELECT
-            p.patient_id,
-            p.patient_name,
-            p.date_of_birth,
-            p.clinic_id,
-            c.clinic_name,
-            p.doctor_id,
-            d.doctor_name
-        FROM patient p
-        JOIN clinic c
-            ON p.clinic_id = c.clinic_id
-        JOIN doctor d
-            ON p.doctor_id = d.doctor_id
-        ORDER BY p.patient_id;
-    """)
+    query = """
+    MATCH (c:Clinic)-[:HAS_PATIENT]->(p:Patient)
+    MATCH (d:Doctor)-[:TREATS]->(p)
 
-    patients = cur.fetchall()
+    RETURN
+        p.patient_id AS patient_id,
+        p.patient_name AS patient_name,
+        p.date_of_birth AS date_of_birth,
+        c.clinic_id AS clinic_id,
+        c.clinic_name AS clinic_name,
+        d.doctor_id AS doctor_id,
+        d.doctor_name AS doctor_name
 
-    cur.close()
-    conn.close()
+    ORDER BY p.patient_id
+    """
+
+    with driver.session() as session:
+        result = session.run(query)
+
+        patients = []
+
+        for record in result:
+            dob = record["date_of_birth"]
+
+            # Convert Neo4j Date to Python date
+            if hasattr(dob, "to_native"):
+                dob = dob.to_native()
+
+            patients.append(
+                (
+                    record["patient_id"],
+                    record["patient_name"],
+                    dob,
+                    record["clinic_id"],
+                    record["clinic_name"],
+                    record["doctor_id"],
+                    record["doctor_name"],
+                )
+            )
+
+    driver.close()
 
     return patients
 
@@ -36,28 +55,48 @@ def add_patient(
     clinic_id,
     doctor_id
 ):
-    conn = get_connection()
-    cur = conn.cursor()
+    driver = get_neo4j_driver()
 
-    cur.execute("""
-        INSERT INTO patient (
-            patient_name,
-            date_of_birth,
-            clinic_id,
-            doctor_id
+    query = """
+    MATCH (c:Clinic {clinic_id: $clinic_id})
+    MATCH (d:Doctor {doctor_id: $doctor_id})
+
+    OPTIONAL MATCH (p:Patient)
+
+    WITH c, d,
+         coalesce(max(p.patient_id), 0) + 1 AS new_id
+
+    CREATE (new_patient:Patient {
+        patient_id: new_id,
+        patient_name: $patient_name,
+        date_of_birth: date($date_of_birth)
+    })
+
+    CREATE (c)-[:HAS_PATIENT]->(new_patient)
+    CREATE (d)-[:TREATS]->(new_patient)
+
+    RETURN new_patient.patient_id AS patient_id
+    """
+
+    with driver.session() as session:
+        result = session.run(
+            query,
+            patient_name=patient_name,
+            date_of_birth=date_of_birth.isoformat(),
+            clinic_id=clinic_id,
+            doctor_id=doctor_id,
         )
-        VALUES (%s, %s, %s, %s);
-    """, (
-        patient_name,
-        date_of_birth,
-        clinic_id,
-        doctor_id
-    ))
 
-    conn.commit()
+        record = result.single()
 
-    cur.close()
-    conn.close()
+    driver.close()
+
+    if record is None:
+        raise ValueError(
+            "Clinic or doctor not found."
+        )
+
+    return record["patient_id"]
 
 
 def update_patient(
@@ -67,40 +106,90 @@ def update_patient(
     clinic_id,
     doctor_id
 ):
-    conn = get_connection()
-    cur = conn.cursor()
+    driver = get_neo4j_driver()
 
-    cur.execute("""
-        UPDATE patient
-        SET patient_name = %s,
-            date_of_birth = %s,
-            clinic_id = %s,
-            doctor_id = %s
-        WHERE patient_id = %s;
-    """, (
-        patient_name,
-        date_of_birth,
-        clinic_id,
-        doctor_id,
-        patient_id
-    ))
+    query = """
+    MATCH (p:Patient {patient_id: $patient_id})
+    MATCH (new_clinic:Clinic {clinic_id: $clinic_id})
+    MATCH (new_doctor:Doctor {doctor_id: $doctor_id})
 
-    conn.commit()
+    SET p.patient_name = $patient_name,
+        p.date_of_birth = date($date_of_birth)
 
-    cur.close()
-    conn.close()
+    WITH p, new_clinic, new_doctor
+
+    OPTIONAL MATCH
+        (:Clinic)-[clinic_rel:HAS_PATIENT]->(p)
+
+    DELETE clinic_rel
+
+    WITH p, new_clinic, new_doctor
+
+    OPTIONAL MATCH
+        (:Doctor)-[doctor_rel:TREATS]->(p)
+
+    DELETE doctor_rel
+
+    WITH p, new_clinic, new_doctor
+
+    MERGE (new_clinic)-[:HAS_PATIENT]->(p)
+    MERGE (new_doctor)-[:TREATS]->(p)
+    """
+
+    with driver.session() as session:
+        session.run(
+            query,
+            patient_id=patient_id,
+            patient_name=patient_name,
+            date_of_birth=date_of_birth.isoformat(),
+            clinic_id=clinic_id,
+            doctor_id=doctor_id,
+        ).consume()
+
+    driver.close()
 
 
 def delete_patient(patient_id):
-    conn = get_connection()
-    cur = conn.cursor()
+    driver = get_neo4j_driver()
 
-    cur.execute("""
-        DELETE FROM patient
-        WHERE patient_id = %s;
-    """, (patient_id,))
+    query = """
+    MATCH (p:Patient {patient_id: $patient_id})
 
-    conn.commit()
+    OPTIONAL MATCH (p)-[dependent_relationship]->()
 
-    cur.close()
-    conn.close()
+    WITH p,
+         count(dependent_relationship) AS dependent_count
+
+    WHERE dependent_count = 0
+
+    OPTIONAL MATCH
+        (:Clinic)-[clinic_rel:HAS_PATIENT]->(p)
+
+    OPTIONAL MATCH
+        (:Doctor)-[doctor_rel:TREATS]->(p)
+
+    DELETE clinic_rel, doctor_rel, p
+
+    RETURN count(p) AS deleted_count
+    """
+
+    with driver.session() as session:
+        result = session.run(
+            query,
+            patient_id=patient_id
+        )
+
+        record = result.single()
+
+    driver.close()
+
+    deleted_count = (
+        record["deleted_count"]
+        if record is not None
+        else 0
+    )
+
+    if deleted_count == 0:
+        raise ValueError(
+            "Patient cannot be deleted because other records are linked to it."
+        )
