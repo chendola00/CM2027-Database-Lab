@@ -6,3 +6,7 @@ __pycache__/
 
 uploads/*
 !uploads/.gitkeep
+
+# Local DuckLake proof catalogs, managed data, and extension downloads
+.local/ducklake_poc/
+.local/ducklake/
