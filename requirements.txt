@@ -4,3 +4,4 @@ pymongo==4.18.2
 python-dotenv
 psycopg[binary]
 duckdb==1.5.2
+requests
