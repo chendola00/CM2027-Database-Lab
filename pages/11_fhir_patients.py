@@ -2,6 +2,7 @@ from datetime import date
 
 import streamlit as st
 
+from db.fhir_organization import search_project_organizations
 from db.fhir_patient import (
     search_patients,
     get_patient,
@@ -52,17 +53,58 @@ patient_list = st.container()
 st.divider()
 st.subheader("Create Patient")
 
+if st.button("Refresh Clinics"):
+    st.session_state.pop("fhir_patient_clinics", None)
+    st.session_state.pop("fhir_patient_clinics_error", None)
+    st.session_state.pop("fhir_patient_create_clinic", None)
+
+if (
+    "fhir_patient_clinics" not in st.session_state
+    and "fhir_patient_clinics_error" not in st.session_state
+):
+    try:
+        st.session_state["fhir_patient_clinics"] = search_project_organizations()
+    except (ValueError, RuntimeError) as error:
+        st.session_state["fhir_patient_clinics_error"] = str(error)
+
+clinic_error = st.session_state.get("fhir_patient_clinics_error")
+if clinic_error:
+    st.error(f"Could not load project Clinics: {clinic_error}")
+    st.info("You can create a Patient without a Clinic, or refresh Clinics to retry.")
+
+clinic_bundle = st.session_state.get("fhir_patient_clinics", {})
+clinic_options = {
+    entry["resource"]["id"]: entry["resource"].get("name") or "Unnamed Organization"
+    for entry in clinic_bundle.get("entry", [])
+    if entry.get("resource", {}).get("id")
+}
+
 with st.form("fhir_patient_create"):
     create_name = st.text_input("Full name")
     create_birth = st.date_input(
         "Date of birth", value=date(2000, 1, 1),
         min_value=date(1900, 1, 1), max_value=date.today(),
     )
+    selected_clinic = st.selectbox(
+        "Clinic (optional)",
+        [None] + list(clinic_options),
+        format_func=lambda clinic_id: (
+            "Not assigned" if clinic_id is None
+            else f"{clinic_options[clinic_id]} ({clinic_id})"
+        ),
+        key="fhir_patient_create_clinic",
+        disabled=bool(clinic_error),
+    )
+    st.caption("Shows one page of project-tagged Organizations only.")
     create_submitted = st.form_submit_button("Create Patient")
 
 if create_submitted:
     try:
-        created = create_patient(create_name, create_birth, organization_id=None)
+        if selected_clinic is not None and selected_clinic not in clinic_options:
+            raise ValueError("Select a Clinic from the loaded project Organizations.")
+        created = create_patient(
+            create_name, create_birth, organization_id=selected_clinic
+        )
         invalidate_patient_list()
         st.success(f"Patient created. ID: {created['id']}")
     except (ValueError, RuntimeError) as error:
@@ -174,6 +216,10 @@ with patient_list:
                         "Full name": patient_name(patient),
                         "Birth date": patient.get("birthDate", "Not specified"),
                         "Active": str(patient.get("active", "Not specified")),
+                        "Clinic": (
+                            (patient.get("managingOrganization") or {}).get("reference")
+                            or "Not assigned"
+                        ),
                     }
                     for patient in patients
                 ],
