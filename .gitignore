@@ -10,3 +10,11 @@ uploads/*
 # Local DuckLake proof catalogs, managed data, and extension downloads
 .local/ducklake_poc/
 .local/ducklake/
+
+# All repository-local generated storage, backups, and validation files
+/.local/
+
+# Environment variants; keep the example template trackable
+.env.*
+!.env.example
+venv/

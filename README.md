@@ -1,428 +1,184 @@
-# CM2027 Database Labs
+# CM2027 Database Labs 1–3
 
-Healthcare database application developed for the CM2027 Databases and Data Models course at KTH Royal Institute of Technology.
+Healthcare database application for KTH Royal Institute of Technology, built with Python and Streamlit. The project demonstrates relational, graph, document, FHIR REST, and lakehouse storage models. Final demonstration: **October 23, 2026**.
 
-This project was developed across three database labs. It started as a relational healthcare database using PostgreSQL, was extended with Neo4j and MongoDB, and now includes FHIR resources and DuckLake storage.
+## Lab progression and architecture
 
-The application is built with Python and Streamlit.
-
-## Database Architecture
-
-The project includes the following database technologies:
-
-| Database | Purpose | Lab |
+| Layer | Implementation | Current role |
 |---|---|---|
-| PostgreSQL | Original relational healthcare database | Lab 1 |
-| Neo4j | Healthcare entities and graph relationships | Lab 2 |
-| MongoDB | Doctor-patient messaging | Lab 2 |
-| HAPI FHIR Server | Healthcare data represented using FHIR resources | Lab 3 |
-| DuckLake | Local analytical mirror of FHIR resources | Lab 3 |
+| Lab 1 | PostgreSQL, psycopg | Original healthcare schema, seeds, and connection code retained |
+| Lab 2 | Neo4j | Current legacy healthcare CRUD and relationship exploration |
+| Lab 2 | MongoDB, PyMongo | Doctor–patient text/image messaging |
+| Lab 3 | KTH HAPI FHIR R4 4.0.1, requests | Separate operational FHIR resource pages |
+| Lab 3 analytics | DuckDB with the actual DuckLake extension | Persistent local analytical mirror of project FHIR data |
 
-The current application uses Neo4j and MongoDB for the original healthcare and messaging features. Lab 3 adds separate FHIR pages connected to the KTH HAPI FHIR Server and a local DuckLake reporting page.
-
-The PostgreSQL schema and seed files from Lab 1 are retained for reference.
-
-### Neo4j Graph Model
-
-The main relationships are:
+This is **not a complete migration** of Labs 1–2 to FHIR. The legacy pages still use Neo4j and MongoDB; current CRUD modules do not use PostgreSQL. The Lab 1 files `database/schema.sql`, `database/seed.sql`, and `db/connection.py` remain for reference.
 
 ```text
-Clinic
-├── HAS_DEPARTMENT → Department
-│                       └── HAS_DOCTOR → Doctor
-│                                            └── TREATS → Patient
-│
-└── HAS_PATIENT → Patient
-
-Doctor  ── HAS_APPOINTMENT ──→ Appointment
-Patient ── HAS_APPOINTMENT ──→ Appointment
-
-Appointment
-└── HAS_OBSERVATION → Observation
-                         ├── HAS_DIAGNOSIS → Diagnosis
-                         └── HAS_ATTACHMENT → Attachment
+Streamlit Menu.py
+├── Legacy pages → Neo4j healthcare data + MongoDB messages
+├── FHIR pages → requests → KTH HAPI FHIR R4
+└── DuckLake Dashboard
+    └── explicit sync → project-scoped HAPI GET collection
+        → validation/projection → local DuckLake transaction
+        → metadata catalog + managed Parquet → local reports
 ```
 
-Uploaded observation files are stored in the local `uploads/` directory. Neo4j stores their metadata, file paths, and relationships to observations.
+HAPI remains the operational FHIR server. DuckLake is a manually refreshed analytical copy, with no write-back to HAPI. DuckDB is the query engine; DuckLake supplies the catalog/data format and managed storage. An ordinary DuckDB table or standalone Parquet export is not used as a substitute.
 
-Message images are stored directly in MongoDB together with the message data.
+## Application navigation
 
-### FHIR Resource Model
+Run `Menu.py` to open grouped navigation. Home does not open database pages automatically; only the selected page executes.
 
-Lab 3 uses the KTH HAPI FHIR Server, which supports FHIR R4.
+- **Lab 1 & 2 — Legacy Databases:** Clinics, Departments, Doctors, Patients, Appointments, Observations, Diagnoses, Messages (MongoDB), Graph Database (Neo4j).
+- **Lab 3 — FHIR R4:** FHIR Organizations, Patients, Practitioners, Appointments, Observations, Conditions, Attachments.
+- **Analytics:** DuckLake Dashboard.
 
-The implementation currently includes four FHIR resource types:
+Legacy healthcare relationships connect clinics, departments, doctors, patients, appointments, observations, diagnoses, and attachments. Observation uploads are stored in `uploads/` with metadata in Neo4j. MongoDB stores messages and their image bytes. Messaging identity selection is a demonstration UI, not authenticated login.
 
-- **Organization:** Represents a healthcare clinic.
-- **Patient:** Represents a patient and can reference an Organization.
-- **Practitioner:** Represents a healthcare professional.
-- **PractitionerRole:** Connects a Practitioner to an Organization.
+## FHIR implementation
 
-The main references are:
+| Resource | Supported backend operations and scope |
+|---|---|
+| Organization | Create/read/search/update/delete; project-scoped read/search helpers also available |
+| Patient | Project-scoped create/read/search/update/delete; optional verified Organization reference |
+| Practitioner | Project-scoped create/read/search/name update |
+| PractitionerRole | Project-scoped create/read/search; Practitioner–Organization affiliation |
+| Appointment | Project-scoped create/read/search; version-protected rescheduling of booked appointments |
+| Observation | Project-scoped create/read/search; correction of scalar heart-rate measurements to `amended` |
+| Condition | Project-scoped create/read/search; confirmed ICD-10 I10, with explicit `active → resolved` update |
+| DocumentReference | Project-scoped create/read/search and validated inline download; no update/delete |
+
+The UI exposes these operations through pages 10–12 and 14–17. PractitionerRole creation is on the Practitioners page. Appointment, Observation, and Condition writes require preview and separate confirmation. Resource IDs and versions protect update previews; conflicting updates require reload.
+
+Main references:
+
+- `Patient.managingOrganization → Organization`
+- `PractitionerRole.practitioner → Practitioner`, `organization → Organization`
+- `Appointment.participant.actor → Patient / Practitioner`
+- `Observation.subject → Patient`, `performer → Practitioner`
+- `Condition.subject → Patient`, `recorder → Practitioner`
+- `DocumentReference.subject → Patient`, `author → Practitioner`, optional `context.related → Observation`
+
+No direct Observation/Condition-to-Appointment field is invented. Encounter-based visit linkage is outside the current scope. A heart-rate measurement does not establish a hypertension diagnosis.
+
+### Synthetic data and safe writes
+
+`db/fhir_project.py` defines the stable project code and tag system `urn:kth:cm2027:lab3:synthetic-project`. Scoped searches use `_tag=system|code`; resources are checked locally for the exact pair. Referenced resources are verified before writes. Do not replace the configured project code when accessing this project's existing data.
+
+**Use fictional data only. Tags are not authorization or proof of ownership.** The original Organization read/search/update/delete interfaces remain available for compatibility and are not all project-restricted; operate only on resources you own.
+
+Appointment, Observation, Condition, and DocumentReference creation uses stable synthetic identifiers and conditional POST. Writes are never automatically retried. Retain both the identifier and original request details after an uncertain result. The newer UIs block uncertain creation attempts pending GET-only verification; their pending context lasts only for the Streamlit session.
+
+### Attachments
+
+The FHIR Attachments page accepts synthetic **PDF, PNG, and JPEG**, with a **1 MiB original-file limit**. It checks MIME/signature agreement, filename safety, strict Base64, and declared size. An optional Observation must belong to the selected Patient. Uploads retain their bytes, timestamp, and identifier through confirmation.
+
+Document bytes remain inline in `DocumentReference.content.attachment.data` **on HAPI**. Explicit load/download retrieves and validates them; external URLs are not fetched. Signature checks are not malware scanning or complete PDF/image parsing. Existing legacy uploads are not automatically migrated.
+
+## DuckLake collection, storage, and analytics
+
+`db/fhir_mirror.py` collects all eight resource types with GET requests only. It follows validated pagination, rejects foreign tags and conflicting duplicates, and returns no partial collection on failure. HAPI opaque cursors require trusting the configured server to preserve search context; every returned resource is still checked locally.
+
+`db/ducklake_storage.py` validates the complete collection before replacement. Resource rows and successful-sync metadata are committed in one transaction; pre-commit failures roll back to the previous committed mirror. Repeated refreshes replace logical records instead of accumulating duplicates.
+
+- `fhir_resources`: seven full FHIR resource types plus explicitly labelled `document-metadata-v1` projections.
+- **DocumentReference metadata only:** ID/version, Patient, author, optional Observation, filename, MIME type, original size, status, and timestamp. No inline Base64, decoded document bytes, narrative, or arbitrary extensions are persisted for documents.
+- `sync_runs` and `sync_contracts`: sync provenance, counts, schema/projection versions, and collected resource types.
+- Schema version **2** covers eight types. Existing four-type sync history remains readable as legacy version **1**, not complete eight-type history.
+
+The Dashboard shows sync status/counts, Appointment status totals, heart-rate values and UCUM units, diagnoses by code/clinical status, document totals by MIME type, and reference resolution. Reports derive from local records; absent targets are marked unresolved rather than inferred.
+
+Default files:
 
 ```text
-Patient
-    └── managingOrganization → Organization
-
-Practitioner
-    ↑
-    │ practitioner
-PractitionerRole
-    │ organization
-    ↓
-Organization
+.local/ducklake/metadata.ducklake
+.local/ducklake/data/
+.local/ducklake_poc/extensions/
 ```
 
-FHIR resources are exchanged using JSON through the server's REST API.
+Synchronization occurs only after clicking **Sync FHIR to DuckLake**. Opening the Dashboard initializes local tables if needed but does not collect HAPI data. All repository-root `.local/` artifacts, backups, and validation catalogs are ignored by Git.
 
-Project-specific tags are used to identify the synthetic resources created for this lab on the shared FHIR server.
+## Installation and configuration
 
-### DuckLake Architecture
-
-DuckLake is used for local analytical storage of the FHIR resources.
-
-The data flow is:
-
-```text
-KTH HAPI FHIR Server
-        │
-        │ GET requests
-        ▼
-FHIR Resource Collector
-(db/fhir_mirror.py)
-        │
-        │ Validated complete collection
-        ▼
-DuckLake Storage
-(db/ducklake_storage.py)
-        │
-        ├── Metadata catalog
-        └── Managed Parquet data
-        │
-        ▼
-Streamlit DuckLake Reports
-(pages/13_ducklake.py)
-```
-
-The HAPI FHIR Server remains the operational source of truth. DuckLake stores a local analytical mirror and does not replace the server.
-
-The DuckLake implementation supports:
-
-- Collection of project-tagged FHIR resources
-- Pagination across FHIR search results
-- Full JSON preservation
-- Transactional replacement of the local mirror
-- Rollback when a refresh fails
-- Persistent local storage
-- Resource counts and synchronization metadata
-- Patient–Organization and Practitioner–Organization relationship reports
-
-The local DuckLake files are stored under `.local/ducklake/` and are excluded from Git.
-
-## Features
-
-### Lab 1 and Lab 2
-
-- Manage clinics and departments
-- Manage doctors and patients
-- Manage appointments and observations
-- Manage diagnoses
-- Upload attachments to observations
-- Send text and image messages between doctors and patients
-- Explore healthcare relationships using Neo4j
-
-### Lab 3
-
-- Create, search, read, and update FHIR Organizations
-- Create, search, read, and update FHIR Patients
-- Create, search, read, and update FHIR Practitioners
-- Create and search PractitionerRoles
-- Link Patients to Organizations
-- Link Practitioners to Organizations through PractitionerRoles
-- Synchronize FHIR resources to DuckLake
-- View resource counts and synchronization status
-- View FHIR relationships using locally stored DuckLake data
-
-## Project Structure
-
-```text
-Lab/
-├── database/
-│   ├── schema.sql
-│   ├── seed.sql
-│   └── neo4j_seed.cypher
-│
-├── db/
-│   ├── connection.py
-│   ├── neo4j_connection.py
-│   ├── mongo_connection.py
-│   ├── neo4j_graph.py
-│   ├── clinic.py
-│   ├── department.py
-│   ├── doctor.py
-│   ├── patient.py
-│   ├── appointment.py
-│   ├── observation.py
-│   ├── diagnosis.py
-│   ├── attachment.py
-│   ├── message.py
-│   ├── fhir_connection.py
-│   ├── fhir_project.py
-│   ├── fhir_organization.py
-│   ├── fhir_patient.py
-│   ├── fhir_practitioner.py
-│   ├── fhir_practitioner_role.py
-│   ├── fhir_mirror.py
-│   └── ducklake_storage.py
-│
-├── pages/
-│   ├── 1_clinics.py
-│   ├── 2_departments.py
-│   ├── 3_doctors.py
-│   ├── 4_patients.py
-│   ├── 5_appointments.py
-│   ├── 6_observations.py
-│   ├── 7_diagnoses.py
-│   ├── 8_messages.py
-│   ├── 9_graph_database.py
-│   ├── 10_fhir_organizations.py
-│   ├── 11_fhir_patients.py
-│   ├── 12_fhir_practitioners.py
-│   └── 13_ducklake.py
-│
-├── scripts/
-│   ├── ducklake_persistence_poc.py
-│   └── test_fhir_ducklake_integration.py
-│
-├── tests/
-│   ├── test_fhir_mirror.py
-│   ├── test_ducklake_storage.py
-│   └── test_ducklake_page.py
-│
-├── uploads/
-├── .env.example
-├── .gitignore
-├── Menu.py
-├── requirements.txt
-└── README.md
-```
-
-`schema.sql`, `seed.sql`, and `db/connection.py` belong to the original PostgreSQL implementation from Lab 1 and are retained for reference.
-
-## Setup
-
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/chendola00/CM2027-Database-Lab.git
-cd CM2027-Database-Lab
-```
-
-### 2. Create a virtual environment
-
-Python 3.11 is recommended.
+Use Python **3.11**. From the repository root:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
 ```
 
-### 3. Install dependencies
+For an existing `.venv` or `.env`, reuse it instead of overwriting local configuration. Dependencies are declared in `requirements.txt`: Streamlit, Neo4j, PyMongo, python-dotenv, psycopg, DuckDB, and requests. DuckDB is pinned to **1.5.2**. Streamlit **1.63.0** is the tested and declared version, pinned in `requirements.txt`.
 
-```bash
-pip install -r requirements.txt
-```
+Configure these actual environment variables without committing credentials:
 
-### 4. Start MongoDB
+| Variables | Purpose |
+|---|---|
+| `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | Retained PostgreSQL connection |
+| `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Legacy graph database |
+| `MONGO_URI`, `MONGO_DB_NAME` | Legacy messaging database |
+| `FHIR_BASE_URL` | Optional HAPI base URL override |
 
-Make sure a MongoDB server is running locally on port `27017`.
-
-The application uses the database:
-
-```text
-healthcare_messages
-```
-
-The `messages` collection is created automatically when messages are added.
-
-### 5. Start Neo4j
-
-Start a local Neo4j database and make sure it is available at:
-
-```text
-neo4j://localhost:7687
-```
-
-Open Neo4j Browser and execute the statements in:
-
-```text
-database/neo4j_seed.cypher
-```
-
-This creates the constraints, initial nodes, and relationships used by the application.
-
-### 6. Configure environment variables
-
-Create a `.env` file based on `.env.example`:
-
-```text
-# PostgreSQL (Lab 1 reference)
-DB_NAME=healthcare_lab
-DB_USER=postgres
-DB_PASSWORD=your_postgresql_password
-DB_HOST=localhost
-DB_PORT=5432
-
-# Neo4j
-NEO4J_URI=neo4j://localhost:7687
-NEO4J_USER=neo4j
-NEO4J_PASSWORD=your_neo4j_password
-
-# MongoDB
-MONGO_URI=mongodb://localhost:27017/
-MONGO_DB_NAME=healthcare_messages
-```
-
-The PostgreSQL variables are only required for the original Lab 1 implementation.
-
-The Lab 3 FHIR pages use the configured KTH HAPI FHIR Server:
+`.env.example` contains the legacy database variables; it currently omits `FHIR_BASE_URL`. If omitted from `.env`, the code defaults to:
 
 ```text
 https://hapi-fhir.app.cloud.cbh.kth.se/fhir/
 ```
 
-An internet connection is required for live FHIR operations.
+Live FHIR operations require network access. Legacy pages require the configured Neo4j/MongoDB services; FHIR pages do not require those services. The example uses local Neo4j port 7687 and MongoDB port 27017 with database `healthcare_messages`. To populate a dedicated legacy Neo4j database, manually execute `database/neo4j_seed.cypher` in Neo4j Browser. These seed statements write data; do not run them against unrelated databases.
 
-### 7. Configure DuckLake
-
-DuckLake uses DuckDB and the DuckLake extension for local analytical storage.
-
-Before using DuckLake Reports, initialize the extension by running:
+Before using DuckLake, run the local synthetic persistence proof:
 
 ```bash
-python scripts/ducklake_persistence_poc.py
+python -B scripts/ducklake_persistence_poc.py
 ```
 
-This script installs the DuckLake extension into the project's local extension cache and verifies that DuckLake can persist data.
+Its first run downloads the official DuckLake extension into `.local/ducklake_poc/extensions/`; subsequent runs reuse the cache. It creates isolated proof catalogs and managed data without calling HAPI. Normal application storage loads the extension without automatically installing it.
 
-The application uses the local extension cache at:
-
-```text
-.local/ducklake_poc/extensions/
-```
-
-The default DuckLake storage is created automatically at:
-
-```text
-.local/ducklake/
-```
-
-Both directories are excluded from Git.
-
-The application does not automatically download the DuckLake extension during synchronization.
-
-### 8. Run the application
+Start Streamlit:
 
 ```bash
 python -m streamlit run Menu.py
 ```
 
-Open:
+Open `http://localhost:8501`. Do not run multiple writers against the same local DuckLake mirror.
 
-```text
-http://localhost:8501
-```
+## Tests
 
-The Streamlit sidebar contains the original healthcare pages, FHIR resource management pages, and DuckLake Reports.
-
-## Lab 3 Usage
-
-### FHIR Resource Management
-
-Use the following Streamlit pages:
-
-- **FHIR Organizations:** Manage healthcare Organizations.
-- **FHIR Patients:** Manage Patients and their Organization references.
-- **FHIR Practitioners:** Manage Practitioners and PractitionerRoles.
-
-The application uses synthetic project-tagged resources for Lab 3 testing.
-
-### DuckLake Reports
-
-Open **DuckLake Reports** from the sidebar.
-
-1. Click **Sync FHIR to DuckLake**.
-2. Wait for the collection and local refresh to complete.
-3. Check the last successful synchronization time.
-4. Review the resource counts and resource overview.
-5. Explore Patient–Organization and Practitioner–Organization relationships.
-
-Synchronization is manual. Opening the reporting page does not automatically request data from the FHIR server.
-
-A successful refresh replaces the local mirror within a transaction. If validation or a database operation fails before commit, the previous committed mirror is preserved.
-
-## Testing
-
-The project includes automated tests for FHIR collection, DuckLake storage, and the Streamlit reporting page.
-
-Run the tests with:
+Run automated tests from the repository root using the existing environment:
 
 ```bash
-python -m unittest discover -s tests -v
+.venv/bin/python -B -m unittest discover -s tests -v
 ```
 
-The tests cover:
+The tests in `tests/` cover mocked FHIR requests and Streamlit actions, conditional creation, project/ref validation, timestamps/DST, optimistic concurrency, attachment integrity, pagination, document projection, legacy sync compatibility, and actual isolated DuckLake persistence/rollback. They make no live HAPI requests. Storage tests write isolated temporary local catalogs and may leave artifacts for inspection. Last verified suite: **127 tests passed**.
 
-- FHIR pagination and project-tag validation
-- Rejection of invalid or unsafe pagination links
-- DuckLake persistence and full JSON preservation
-- Transaction rollback after a simulated database failure
-- Repeated refreshes and resource removal
-- Streamlit reporting and manual synchronization behavior
-
-A separate end-to-end integration script is also available:
+Optional **live GET-only** integration check, run deliberately:
 
 ```bash
-python -B scripts/test_fhir_ducklake_integration.py
+.venv/bin/python -B scripts/test_fhir_ducklake_integration.py
 ```
 
-This script performs GET-only requests to the configured FHIR server and verifies persistence in an isolated local DuckLake test directory. It does not overwrite the default DuckLake mirror.
+This collects from HAPI and writes a new isolated integration directory under `.local/ducklake/`; it does not refresh the default catalog. It compares collected resources/projections after reconnecting and repeated refreshes. It performs no HAPI writes.
 
-## Database Design Summary
+## Suggested October 23 demonstration
 
-### Lab 1: PostgreSQL
+1. Explain the three sidebar groups and separate legacy/FHIR/analytics layers.
+2. Read existing synthetic Patient, Practitioner, and clinic affiliation records.
+3. Show a booked Appointment and its Stockholm-local schedule.
+4. Show a heart-rate Observation and an I10 Condition, explaining measurement versus diagnosis.
+5. Explicitly load/download a synthetic attachment and show its Observation association.
+6. Open DuckLake Dashboard, explain the snapshot timestamp, schema version, eight-type scope, and relationship/aggregate reports.
+7. If a refresh is desired, click **Sync FHIR to DuckLake** once and verify completion. Demonstrate create/correct/resolve actions only intentionally on owned synthetic records; previews alone do not write.
 
-The original healthcare application used relational tables, primary keys, foreign keys, and SQL joins.
+## Known limitations
 
-### Lab 2: Neo4j and MongoDB
-
-Neo4j represents healthcare entities as nodes and their relationships as edges.
-
-For example:
-
-```text
-(Doctor)-[:TREATS]->(Patient)
-```
-
-MongoDB stores doctor-patient messages as documents containing sender and receiver information, text, timestamps, and optional image data.
-
-### Lab 3: FHIR and DuckLake
-
-FHIR represents healthcare information as standardized resources connected through references.
-
-For example:
-
-```text
-Patient.managingOrganization → Organization
-```
-
-and:
-
-```text
-PractitionerRole.practitioner → Practitioner
-PractitionerRole.organization → Organization
-```
-
-DuckLake provides a separate analytical storage layer for the collected FHIR resources. It uses a metadata catalog and managed Parquet files, while the HAPI FHIR Server remains responsible for operational FHIR data.
-
-This separation allows the application to manage healthcare resources through FHIR and analyze synchronized data locally using DuckLake.
+- FHIR CRUD lists/selectors generally load one search page. The DuckLake collector separately handles complete pagination.
+- The FHIR model is intentionally limited: booked scheduling, scalar heart rate, confirmed I10 diagnoses, and small inline documents. Legacy free-text notes, messaging, and all historical attachments are not fully migrated.
+- Conditional identifiers prevent repeated logical attempts, not independently entered duplicates or overlapping bookings.
+- Pending write identities exist only in session memory. After session loss, investigate server state before repeating a write.
+- Collection spans multiple GETs, not a single consistent server-wide snapshot. The mirror can become stale and updates are single-process/serialized.
+- Seven full-resource mirrors may contain synthetic demographic fields; dashboard output is restricted. Document metadata itself should also be fictional.
+- HAPI availability, server validation, and extension download access affect reproducibility. Local snapshot files are not included in Git; initialize and sync on a fresh machine.
