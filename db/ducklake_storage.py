@@ -14,7 +14,8 @@ from uuid import uuid4
 import duckdb
 
 from db.fhir_connection import FHIR_BASE_URL
-from db.fhir_mirror import RESOURCE_TYPES
+from db.fhir_mirror import (RESOURCE_TYPES, LEGACY_RESOURCE_TYPES, SCHEMA_VERSION,
+                            DOCUMENT_PROJECTION_VERSION, project_document)
 from db.fhir_project import PROJECT_TAG_SYSTEM, PROJECT_TAG_CODE, has_project_tag
 
 
@@ -52,6 +53,10 @@ def _validate_collection(collection):
         or set(resources) != set(RESOURCE_TYPES)
     ):
         raise ValueError("Collection is incomplete or has the wrong source/project scope.")
+    if (metadata.get('schema_version') != SCHEMA_VERSION
+        or metadata.get('document_projection_version') != DOCUMENT_PROJECTION_VERSION
+        or metadata.get('collected_resource_types') != list(RESOURCE_TYPES)):
+        raise ValueError('Eight-type collection contract/version is required.')
     if _timestamp(metadata.get("started_at")) > _timestamp(metadata.get("completed_at")):
         raise ValueError("Collection timestamps are out of order.")
     statistics = metadata.get("resource_statistics")
@@ -83,6 +88,11 @@ def _validate_collection(collection):
             ):
                 raise ValueError("Invalid, foreign-tagged, or duplicate resource identity.")
             seen.add(resource_id)
+            if kind == 'DocumentReference':
+                try:
+                    resource = project_document(resource)
+                except RuntimeError:
+                    raise ValueError('Invalid DocumentReference metadata.') from None
             meta = resource["meta"]
             version, updated = meta.get("versionId"), meta.get("lastUpdated")
             if version is not None and (not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,64}", version)):
@@ -138,6 +148,12 @@ class DuckLakeStorage:
                 "project_system VARCHAR, project_code VARCHAR, resource_counts VARCHAR)"
             )
 
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS mirror.main.sync_contracts ("
+                "sync_run_id VARCHAR, schema_version INTEGER, document_projection_version INTEGER, "
+                "collected_resource_types VARCHAR)"
+            )
+
     def _insert_resources(self, connection, rows):
         if rows:
             connection.executemany(
@@ -161,14 +177,24 @@ class DuckLakeStorage:
                     [run_id, mirrored_at, metadata["started_at"], metadata["completed_at"],
                      source, PROJECT_TAG_SYSTEM, PROJECT_TAG_CODE, json.dumps(counts)],
                 )
+                connection.execute(
+                    "INSERT INTO mirror.main.sync_contracts VALUES (?, ?, ?, ?)",
+                    [run_id, SCHEMA_VERSION, DOCUMENT_PROJECTION_VERSION, json.dumps(list(RESOURCE_TYPES))],
+                )
                 connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")
                 raise
-        return {"sync_run_id": run_id, "completed_at": mirrored_at, "resource_counts": counts}
+        return {"sync_run_id": run_id, "completed_at": mirrored_at, "resource_counts": counts,
+                "schema_version": SCHEMA_VERSION, "document_projection_version": DOCUMENT_PROJECTION_VERSION,
+                "collected_resource_types": list(RESOURCE_TYPES)}
 
     def query_resources(self, resource_type=None):
-        """Read full JSON resources, optionally restricted to one resource type."""
+        """Read full FHIR JSON except labelled document-metadata-v1 projections.
+
+        Document projections never contain attachment data and cannot be used
+        as complete FHIR resources for write-back. Old four-type rows are unchanged.
+        """
         if resource_type is not None and resource_type not in RESOURCE_TYPES:
             raise ValueError("Unsupported resource type.")
         with self._connect() as connection:
@@ -180,12 +206,35 @@ class DuckLakeStorage:
             rows = connection.execute(sql + " ORDER BY resource_type, resource_id", params).fetchall()
         return [json.loads(row[0]) for row in rows]
 
-    def last_successful_refresh(self):
+    def sync_history(self):
+        """Read legacy history without inventing eight-type completeness."""
         with self._connect() as connection:
-            row = connection.execute(
+            runs = connection.execute(
                 "SELECT sync_run_id, completed_at, resource_counts FROM mirror.main.sync_runs "
-                "ORDER BY completed_at DESC, sync_run_id DESC LIMIT 1"
-            ).fetchone()
-        return None if row is None else {
-            "sync_run_id": row[0], "completed_at": row[1], "resource_counts": json.loads(row[2])
-        }
+                "ORDER BY completed_at DESC, sync_run_id DESC"
+            ).fetchall()
+            exists = connection.execute(
+                "SELECT count(*) FROM information_schema.tables "
+                "WHERE table_catalog='mirror' AND table_name='sync_contracts'"
+            ).fetchone()[0]
+            contracts = {} if not exists else {
+                row[0]: row[1:] for row in connection.execute(
+                    "SELECT sync_run_id, schema_version, document_projection_version, collected_resource_types "
+                    "FROM mirror.main.sync_contracts"
+                ).fetchall()
+            }
+        results = []
+        for identity, completed, counts_json in runs:
+            counts = json.loads(counts_json)
+            contract = contracts.get(identity)
+            results.append({
+                'sync_run_id': identity, 'completed_at': completed, 'resource_counts': counts,
+                'schema_version': contract[0] if contract else 1,
+                'document_projection_version': contract[1] if contract else None,
+                'collected_resource_types': json.loads(contract[2]) if contract else list(counts),
+            })
+        return results
+
+    def last_successful_refresh(self):
+        history = self.sync_history()
+        return history[0] if history else None

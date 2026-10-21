@@ -9,9 +9,17 @@ from db import fhir_mirror as mirror
 
 
 def fixture(kind="Organization", resource_id="synthetic-1"):
-    return {"resourceType": kind, "id": resource_id, "meta": {"tag": [{
+    resource = {"resourceType": kind, "id": resource_id, "meta": {"tag": [{
         "system": mirror.PROJECT_TAG_SYSTEM, "code": mirror.PROJECT_TAG_CODE,
     }]}}
+    if kind == 'DocumentReference':
+        resource.update({'status': 'current', 'date': '2026-10-20T10:00:00Z',
+                         'subject': {'reference': 'Patient/synthetic-1'},
+                         'author': [{'reference': 'Practitioner/synthetic-1'}],
+                         'content': [{'attachment': {'title': 'synthetic.pdf', 'contentType': 'application/pdf',
+                                                    'size': 12, 'data': 'PRIVATE_BASE64_SENTINEL'}}],
+                         'text': {'div': 'PRIVATE_NARRATIVE_SENTINEL'}})
+    return resource
 
 
 def bundle(resources=(), total=None, next_link=None):
@@ -50,14 +58,18 @@ class CollectionTests(unittest.TestCase):
         )
         self.assertEqual(result["resources"]["Organization"], [first, second])
         self.assertTrue(result["metadata"]["complete"])
-        self.assertEqual(self.get.call_count, 5)
+        self.assertEqual(result['metadata']['collected_resource_types'], list(mirror.RESOURCE_TYPES))
+        self.assertNotIn('PRIVATE_BASE64_SENTINEL', str(result))
+        self.assertNotIn('PRIVATE_NARRATIVE_SENTINEL', str(result))
+        self.assertEqual(result['resources']['DocumentReference'][0]['_mirror_projection'], 'document-metadata-v1')
+        self.assertEqual(self.get.call_count, 9)
         for call in self.get.call_args_list:
             self.assertFalse(call.kwargs["allow_redirects"])
             self.assertEqual(call.kwargs["timeout"], 15)
 
     def test_identical_duplicates_deduplicated(self):
         result = self.collect_pages(bundle([fixture(), fixture()], 1),
-                                    bundle(total=0), bundle(total=0), bundle(total=0))
+                                    *[bundle(total=0) for _ in mirror.RESOURCE_TYPES[1:]])
         self.assertEqual(len(result["resources"]["Organization"]), 1)
 
     def test_conflicting_duplicates(self):
@@ -128,7 +140,7 @@ class CollectionTests(unittest.TestCase):
         result = self.collect_pages(
             bundle([fixture()], 2, self.cursor()),
             bundle([fixture(resource_id="synthetic-2")], 2),
-            bundle(total=0), bundle(total=0), bundle(total=0),
+            *[bundle(total=0) for _ in mirror.RESOURCE_TYPES[1:]],
         )
         self.assertEqual(result["metadata"]["resource_statistics"]["Organization"]["pages"], 2)
         self.assertEqual(len(result["resources"]["Organization"]), 2)
@@ -137,6 +149,26 @@ class CollectionTests(unittest.TestCase):
         endpoint = mirror.FHIR_BASE_URL.rstrip('/') + '/Organization'
         with self.assertRaises(RuntimeError):
             mirror._safe_url(self.cursor(), endpoint, endpoint, 20)
+
+    def test_document_duplicate_content_conflict_before_projection(self):
+        original = fixture('DocumentReference')
+        changed = deepcopy(original)
+        changed['content'][0]['attachment']['data'] = 'DIFFERENT_PRIVATE_CONTENT'
+        with self.assertRaisesRegex(RuntimeError, 'Conflicting duplicate'):
+            self.collect_pages(
+                *[bundle(total=0) for _ in mirror.RESOURCE_TYPES[:-1]],
+                bundle([original], next_link='?' + self.query + '&_getpagesoffset=20'),
+                bundle([changed]),
+            )
+
+    def test_invalid_document_metadata_fails_entire_collection(self):
+        document = fixture('DocumentReference')
+        document['author'] = [{'reference': 'Organization/wrong-type'}]
+        with self.assertRaisesRegex(RuntimeError, 'Invalid DocumentReference'):
+            self.collect_pages(
+                *[bundle(total=0) for _ in mirror.RESOURCE_TYPES[:-1]],
+                bundle([document], total=1),
+            )
 
     def test_cursor_base_root_with_and_without_trailing_slash(self):
         root = mirror.FHIR_BASE_URL.rstrip('/')
